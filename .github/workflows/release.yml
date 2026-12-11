@@ -63,11 +63,11 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
-      - run: tar czf dashboard.tar.gz .svelte-kit/output
+      - run: tar czf ../dashboard.tar.gz .svelte-kit/output
       - uses: actions/upload-artifact@v4
         with:
           name: dashboard
-          path: dashboard/dashboard.tar.gz
+          path: dashboard.tar.gz
 
   build-worker:
     needs: detect

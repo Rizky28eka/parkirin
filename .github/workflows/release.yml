@@ -1,0 +1,106 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Hanya bangun dan uji, tanpa membuat Release'
+        type: boolean
+        default: true
+permissions:
+  contents: write
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.f.outputs.go }}
+      dashboard: ${{ steps.f.outputs.dashboard }}
+      worker: ${{ steps.f.outputs.worker }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: f
+        run: |
+          test -f backend/go.mod && echo "go=true" >> "$GITHUB_OUTPUT" || echo "go=false" >> "$GITHUB_OUTPUT"
+          test -f dashboard/package.json && echo "dashboard=true" >> "$GITHUB_OUTPUT" || echo "dashboard=false" >> "$GITHUB_OUTPUT"
+          test -f edge-worker/pyproject.toml && echo "worker=true" >> "$GITHUB_OUTPUT" || echo "worker=false" >> "$GITHUB_OUTPUT"
+
+  build-go:
+    needs: detect
+    if: needs.detect.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      - run: mkdir -p bin && go build -o bin/server ./cmd/server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-bin
+          path: backend/bin/server
+
+  build-dashboard:
+    needs: detect
+    if: needs.detect.outputs.dashboard == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: tar czf dashboard.tar.gz .svelte-kit/output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dashboard
+          path: dashboard/dashboard.tar.gz
+
+  build-worker:
+    needs: detect
+    if: needs.detect.outputs.worker == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: edge-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: true
+      - run: PYTHONPATH=src python -m unittest discover -s tests -v
+      - run: pip install build && python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker
+          path: edge-worker/dist/*
+
+  release:
+    needs: [detect, build-go, build-dashboard, build-worker]
+    if: ${{ always() && !cancelled() && !contains(needs.*.result, 'failure') && startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Buat GitHub Release
+        run: |
+          mapfile -t files < <(find artifacts -type f)
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --generate-notes
